@@ -809,7 +809,7 @@ code,.guia pre{font-family:ui-monospace,Consolas,'Courier New',monospace;font-si
  * listadas para o consultor conferir.
  */
 
-var RE_DURACAO = /^(.*?)\s*([:\-–—])?\s*(\d{1,3})\s*dias?\s*\.?$/i;
+var RE_DURACAO = /^(.*?)\s*([:\-–—])?\s*(\d{1,3})\s*dias?\b\s*(\([^)]*\))?\s*[:.]?\s*$/i;
 var RE_MODULO = /^m[óo]dulos?(?:\s*\(s\))?\s*:\s*(.+)$/i;
 var RE_PRAZO_EQUIPE = /^(\d{1,3})\s*dias?\s*[,;·\-–]\s*(\d{1,2})\s*consultor(?:es|as)?/i;
 var RE_INICIO = /^in[íi]cio\s*:\s*(.+)$/i;
@@ -841,7 +841,7 @@ function lerEscopoUnico(texto) {
     if ((m = linha.match(RE_AMOSTRA))) { r.amostra = +m[1].replace(/\./g, ''); return; }
 
     if ((m = linha.match(RE_DURACAO)) && m[1].trim()) {
-      var nome = m[1].replace(/[\s:\-–—]+$/, '').trim();
+      var nome = (m[1].replace(/[\s:\-–—]+$/, '').trim() + (m[4] ? ' ' + m[4] : '')).trim();
       var dias = +m[3];
 
       if (m[2] === ':') {                       // atividade
@@ -928,34 +928,71 @@ function lerEscopoUnico(texto) {
 
 /**
  * VÁRIOS PLANOS NO MESMO ESCOPO
- * Um cabeçalho "PLANO 1", "Plano 02" (sozinho na linha) abre um novo plano. O texto
- * antes do primeiro cabeçalho (resumo geral) é ignorado. Cada bloco é lido como um
- * escopo completo. Sem cabeçalhos (ou com um só), o comportamento é o de sempre.
+ * Um cabeçalho "PLANO 1", "Plano 02", "Plano 1: Marketing: 25 dias" abre um plano.
+ * O mesmo plano pode aparecer mais de uma vez (resumo no início e detalhamento
+ * depois): os trechos com o mesmo número são juntados. Nome e dias do cabeçalho
+ * completam o que o bloco não trouxer; parágrafos longos do bloco (descrição do
+ * plano) entram no texto de introdução do plano. O texto antes do primeiro
+ * cabeçalho é ignorado. Sem cabeçalhos (ou com um só plano), o comportamento é o de sempre.
  */
-var RE_PLANO = /^plano\s*0*(\d{1,2})\s*[:.\-–—]?\s*$/i;
+var RE_PLANO = /^plano\s*(?:n[º°o.]\s*)?0*(\d{1,2})(?!\d)\s*(?:[:.\-–—)]\s*(.*))?$/i;
 function lerEscopo(texto) {
-  var linhas = String(texto || '').split(/\r?\n/), blocos = [], atualB = null, cab = [];
+  var linhas = String(texto || '').split(/\r?\n/), blocos = {}, ordem = [], cab = [], info = {}, atualB = null;
   linhas.forEach(function (bruta) {
-    var l = bruta.replace(/ /g, ' ').replace(/\s+/g, ' ').trim(), m = l.match(RE_PLANO);
-    if (m) { atualB = []; blocos.push(atualB); cab.push(+m[1]); return; }
+    var l = bruta.replace(/ /g, ' ').replace(/\s+/g, ' ').trim(), m = l.match(RE_PLANO);
+    if (m) {
+      var n = +m[1], resto = (m[2] || '').trim();
+      cab.push(n);
+      if (!blocos[n]) { blocos[n] = []; ordem.push(n); info[n] = { nome: '', dias: [] }; }
+      atualB = blocos[n];
+      var d = resto.match(/(\d{1,3})\s*dias?\b/i);
+      var nome = resto.replace(/[:\-–—,]?\s*\d{1,3}\s*dias?\b.*$/i, '').replace(/[\s:\-–—,.]+$/, '').trim();
+      if (nome && !info[n].nome) info[n].nome = nome;
+      if (d) info[n].dias.push(+d[1]);
+      return;
+    }
     if (atualB) atualB.push(bruta);
   });
-  if (blocos.length < 2) return lerEscopoUnico(texto);
+  if (ordem.length < 2) return lerEscopoUnico(texto);
 
   var r = { planos: [], avisos: [], ignoradas: [], fases: [], servico: '' };
-  blocos.forEach(function (b, i) {
-    var p = lerEscopoUnico(b.join('\n')), n = i + 1, pre = 'Plano ' + (n < 10 ? '0' + n : n) + ': ';
+  ordem.forEach(function (num, i) {
+    var p = lerEscopoUnico(blocos[num].join('\n')), n = i + 1, pre = 'Plano ' + (n < 10 ? '0' + n : n) + ': ', h = info[num];
     p.fases.forEach(function (f) { f.nome = f.nome.replace(/^m[óo]dulos?\s+/i, ''); });
     p.numero = n;
+    // descrição do plano: parágrafos longos que não são etapa nem atividade
+    var desc = [];
+    p.ignoradas = p.ignoradas.filter(function (l) {
+      if (l.length >= 60 && /\s/.test(l) && /[a-zà-ú]{3}/i.test(l)) { desc.push(l); return false; }
+      return true;
+    });
+    p.descricao = desc.join(' ');
+    var total = p.fases.reduce(function (t, f) { return t + (f.dias || 0); }, 0);
+    if (!p.servico && h.nome) p.servico = h.nome;
+    if (p.duracaoDias == null && h.dias.length) p.duracaoDias = h.dias[0];
+    p.avisos = p.avisos.filter(function (a) {
+      return !(/^Linha "MÓDULO/.test(a) && p.servico) && !(/^Linha "XX dias/.test(a) && p.equipe);
+    });
+    h.dias.filter(function (d, k, a) { return a.indexOf(d) === k; }).forEach(function (d) {
+      if (p.fases.length && d !== total) p.avisos.push('O título do plano indica ' + d + ' dias, mas as etapas somam ' + total + ' dias.');
+    });
     p.avisos = p.avisos.map(function (a) { return pre + a; });
     r.planos.push(p);
-    r.avisos = r.avisos.concat(p.avisos);
     r.ignoradas = r.ignoradas.concat(p.ignoradas);
   });
-  var vistos = {}, dup = false;
-  cab.forEach(function (n) { if (vistos[n]) dup = true; vistos[n] = 1; });
-  if (dup || cab.some(function (n, i) { return n !== i + 1; })) {
-    r.avisos.unshift('Os títulos dos planos no escopo não seguem a sequência 1, 2, 3… (' + cab.join(', ') + '). Os planos foram numerados pela ordem em que aparecem.');
+  // etapa com o nome do módulo de outro plano: provável cópia sem ajuste no escopo
+  r.planos.forEach(function (p) {
+    p.fases.forEach(function (f) {
+      var nome = f.nome.toLowerCase();
+      var outro = r.planos.filter(function (o) { return o !== p && String(o.servico).toLowerCase() === nome; })[0];
+      if (outro && String(p.servico).toLowerCase() !== nome) {
+        p.avisos.push('Plano ' + (p.numero < 10 ? '0' : '') + p.numero + ': a etapa "' + f.nome + '" tem o nome do módulo do Plano ' + (outro.numero < 10 ? '0' : '') + outro.numero + '. Confira o título no escopo.');
+      }
+    });
+    r.avisos = r.avisos.concat(p.avisos);
+  });
+  if (ordem.some(function (n, i) { return n !== i + 1; })) {
+    r.avisos.unshift('Os títulos dos planos no escopo não seguem a sequência 1, 2, 3… (' + ordem.join(', ') + '). Os planos foram numerados pela ordem em que aparecem.');
   }
   r.fases = r.planos[0].fases;
   return r;
@@ -1045,7 +1082,7 @@ function montarProposta(esc, nomeCliente, rotulos) {
 function cartaPadrao(cliente, servico, nPlanos) {
   if (nPlanos > 1) {
     return 'Agradecemos a confiança depositada na Adecon durante a Reunião de Apresentação de Proposta. ' +
-      'A partir das informações levantadas, formalizamos neste documento **' + nPlanos + ' opções de escopo (Planos 01 a ' + (nPlanos < 10 ? '0' : '') + nPlanos + ')** para o projeto de consultoria' +
+      'A partir das informações levantadas, formalizamos neste documento **' + nPlanos + ' opções de escopo (Planos 01 ' + (nPlanos === 2 ? 'e' : 'a') + ' ' + (nPlanos < 10 ? '0' : '') + nPlanos + ')** para o projeto de consultoria' +
       (cliente ? ', elaboradas sob medida para ' + cliente : '') + '.';
   }
   return 'Agradecemos a confiança depositada na Adecon durante a Reunião de Apresentação de Proposta. ' +
@@ -1070,7 +1107,7 @@ function montarPropostaPlanos(esc, nomeCliente, rotulos) {
     return {
       numero: num, modulos: p.servico || '', dias: p.duracaoDias || '', equipe: p.equipe || '',
       inicio: p.inicio || '', fim: p.fim || '',
-      etapasIntro: introPlano(num, p.servico, p.duracaoDias, p.equipe, p.inicio, p.fim),
+      etapasIntro: introPlano(num, p.servico, p.duracaoDias, p.equipe, p.inicio, p.fim) + (p.descricao ? ' ' + p.descricao : ''),
       etapas: q.etapas, cronograma: q.cronograma, investimento: q.investimento
     };
   });
