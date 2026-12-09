@@ -953,7 +953,11 @@ function lerEscopo(texto) {
     }
     if (atualB) atualB.push(bruta);
   });
-  if (ordem.length < 2) return lerEscopoUnico(texto);
+  if (ordem.length < 2) {
+    var unico = lerEscopoUnico(texto), aviso = avisoPlanosNaoLidos(texto);
+    if (aviso) unico.avisos.unshift(aviso);
+    return unico;
+  }
 
   var r = { planos: [], avisos: [], ignoradas: [], fases: [], servico: '' };
   ordem.forEach(function (num, i) {
@@ -996,6 +1000,30 @@ function lerEscopo(texto) {
   }
   r.fases = r.planos[0].fases;
   return r;
+}
+
+
+/**
+ * O escopo cita outro plano ("Plano 2", "Opção 2", "2º plano", "Plano B"…) mas foi
+ * lido como um plano só: devolve o aviso, ou '' quando não há sinal disso.
+ */
+var RE_CITA_PLANO = [
+  /(?:^|[^a-zà-ú])((?:plano|op[çc][ãa]o)\s*(?:n[º°o.]\s*)?0*(?:[2-9]|[1-9]\d))(?![\d\/.,]|\s*dias?\b)/i,
+  /(?:^|[^a-zà-ú\d])((?:[2-9])\s*[ºª°]\s*(?:plano|op[çc][ãa]o))(?![a-zà-ú])/i,
+  /(?:^|[^a-zà-ú])((?:plano|op[çc][ãa]o)\s+(?:b|c|d|dois|duas|tr[êe]s|quatro))(?![a-zà-ú])/i
+];
+function avisoPlanosNaoLidos(texto) {
+  var achado = '';
+  String(texto || '').split(/\r?\n/).some(function (l) {
+    for (var i = 0; i < RE_CITA_PLANO.length; i++) {
+      var m = l.match(RE_CITA_PLANO[i]);
+      if (m) { achado = m[1].replace(/\s+/g, ' ').trim(); return true; }
+    }
+    return false;
+  });
+  return achado
+    ? 'O escopo cita "' + achado + '", mas foi lido como um plano só. Para separar os planos, comece cada um com uma linha "Plano 1", "Plano 2"… (veja o modelo com dois planos no Guia do escopo).'
+    : '';
 }
 
 /** "4" → "04 Dias"; "1" → "01 Dia" (padrão visual da proposta). */
@@ -1133,7 +1161,7 @@ function montarPropostaPlanos(esc, nomeCliente, rotulos) {
 }
 
 // permite testar com Node (no Apps Script `module` não existe)
-if (typeof module !== 'undefined') module.exports = { cartaPadrao: cartaPadrao, lerEscopo: lerEscopo, montarProposta: montarProposta, introEtapas: introEtapas, ROTULOS_PADRAO: ROTULOS_PADRAO };
+if (typeof module !== 'undefined') module.exports = { avisoPlanosNaoLidos: avisoPlanosNaoLidos, cartaPadrao: cartaPadrao, lerEscopo: lerEscopo, montarProposta: montarProposta, introEtapas: introEtapas, ROTULOS_PADRAO: ROTULOS_PADRAO };
 
 </script>
 <script>
@@ -2084,6 +2112,54 @@ Relatório final: 01 dia
 Elaboração da apresentação final: 01 dia
 Apresentação final: 01 dia`;
 
+const ESCOPO_EXEMPLO_PLANOS = `Plano 1: Marketing
+MÓDULO(S): Marketing
+25 dias, 2 consultores
+Início: 19/01/2027
+Fim: 11/03/2027
+
+Planejamento 05 dias
+Planejamento: 01 dia
+Onboarding com cliente: 01 dia
+Workshop, estudos e reunião com cliente e professor: 03 dias
+
+Marketing 17 dias
+Pesquisa de mercado - 10 dias
+Pesquisa sobre concorrentes: 05 dias
+Visita à região do cliente: 01 dia
+Coleta de dados com o cliente: 01 dia
+Análise das 5 Forças de Porter: 03 dias
+Cliente oculto - 07 dias
+Pesquisa sobre concorrentes: 02 dias
+Cliente oculto em 3 empresas: 03 dias
+Análise de pontos fortes e fracos: 02 dias
+
+Encerramento 03 dias
+Relatório final: 01 dia
+Elaboração da apresentação final: 01 dia
+Apresentação final: 01 dia
+
+Plano 2: Análise de Dados
+MÓDULO(S): Análise de Dados
+25 dias, 2 consultores
+Início: 19/01/2027
+Fim: 11/03/2027
+
+Planejamento 05 dias
+Planejamento: 01 dia
+Onboarding com cliente: 01 dia
+Workshop, estudos e reunião com cliente e professor: 03 dias
+
+Análise de Dados 17 dias
+Tabulação e Análise de Dados - 17 dias
+Passagem para Power BI: 05 dias
+Análise dos dados: 12 dias
+
+Encerramento 03 dias
+Relatório final: 01 dia
+Elaboração da apresentação final: 01 dia
+Apresentação final: 01 dia`;
+
 /* ---------------- configurações: tela ---------------- */
 const ROTULOS_INV = [["periodo", "Período"], ["duracao", "Duração"], ["equipe", "Equipe"], ["amostra", "Amostra"]];
 const ROTULOS_IND = [["indAmostra", "Amostra"], ["indDuracao", "Duração"], ["indEquipe", "Equipe"]];
@@ -2146,11 +2222,16 @@ async function renderConfig() {
         <div class="regra"><span><code>Onboarding com cliente: 01 dia</code></span><span><b>Com dois-pontos</b> = atividade, com o prazo no cronograma.</span></div>
         <div class="regra"><span><code>Reunião com Cliente</code></span><span>Linha sem prazo logo abaixo de um grupo = atividade sem prazo.</span></div>
         <div class="regra"><span><code>272 questionários</code></span><span>Tamanho da amostra.</span></div>
+        <div class="regra"><span><code>Plano 1: Marketing</code></span><span>Abre um <b>plano</b> (opção de escopo). Use "Plano 1", "Plano 2"… no começo da linha; cada plano segue o mesmo formato abaixo do seu título. Veja o exemplo com dois planos.</span></div>
         <div class="regra"><span>Outras linhas (tabelas, anotações)</span><span>Ficam de fora e aparecem listadas para você conferir.</span></div>
       </div>
       <div class="grupo-lbl">Exemplo completo</div>
       <pre id="cfg-exemplo">${esc(ESCOPO_EXEMPLO)}</pre>
       <div class="acoes"><button type="button" class="btn" id="cfg-copiar">Copiar exemplo</button><button type="button" class="btn" id="cfg-usar">Criar proposta com este exemplo</button></div>
+      <div class="grupo-lbl">Exemplo com dois planos</div>
+      <p class="help" style="margin:0">Cada plano começa numa linha <b>Plano 1</b>, <b>Plano 2</b>… (o nome depois dos dois-pontos é opcional). Embaixo de cada título vai o escopo completo daquele plano. A proposta sai com a tabela comparativa e uma página de etapas, cronograma e investimento para cada plano.</p>
+      <pre id="cfg-exemplo-planos">${esc(ESCOPO_EXEMPLO_PLANOS)}</pre>
+      <div class="acoes"><button type="button" class="btn" id="cfg-copiar-planos">Copiar exemplo com planos</button><button type="button" class="btn" id="cfg-usar-planos">Criar proposta com este exemplo</button></div>
     </div>`) + `</div>`;
 
   if (window.__acesso) {
@@ -2190,6 +2271,11 @@ async function renderConfig() {
     apTxt.oninput = () => { $("#cfg-apagar").disabled = apTxt.value.trim().toUpperCase() !== "APAGAR"; };
     $("#cfg-apagar").onclick = apagarHistorico;
   }
+  $("#cfg-copiar-planos").onclick = async () => {
+    try { await navigator.clipboard.writeText(ESCOPO_EXEMPLO_PLANOS); toast("Exemplo copiado."); }
+    catch (e) { const r = document.createRange(); r.selectNodeContents($("#cfg-exemplo-planos")); const s = getSelection(); s.removeAllRanges(); s.addRange(r); toast("Texto selecionado: use Ctrl + C para copiar."); }
+  };
+  $("#cfg-usar-planos").onclick = () => { abrirEditor(null); aplicarEscopo(ESCOPO_EXEMPLO_PLANOS, "Escopo de exemplo com dois planos"); };
   $("#cfg-copiar").onclick = async () => {
     try { await navigator.clipboard.writeText(ESCOPO_EXEMPLO); toast("Exemplo copiado."); }
     catch (e) { const r = document.createRange(); r.selectNodeContents($("#cfg-exemplo")); const s = getSelection(); s.removeAllRanges(); s.addRange(r); toast("Texto selecionado: use Ctrl + C para copiar."); }
